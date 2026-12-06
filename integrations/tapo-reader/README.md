@@ -1,7 +1,8 @@
 # Tapo contact-sensor reader
 
 This independently runnable, read-only GPL-3.0-or-later helper uses
-[python-kasa 0.10.2](https://github.com/python-kasa/python-kasa) to query T110
+[python-kasa](https://github.com/python-kasa/python-kasa) for discovery and legacy hub connections,
+and the [Tapo client](https://github.com/mihai-dinculescu/tapo) for hubs advertising TPAP or H200 HTTPS. It reads T110
 contact sensors through H100/H200 hubs on the local network. It has no UI,
 network listener or camera-wall actions. RTSPView uses its JSON standard-input /
 standard-output protocol. The Windows package includes Python; users do not need

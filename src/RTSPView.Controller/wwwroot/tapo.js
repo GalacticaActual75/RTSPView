@@ -32,7 +32,7 @@ const tapoUi = (() => {
 
       <div class="tapo-rules"></div><button type="button" class="secondary tapo-add-rule">Add sensor rule</button>
       <details class="tapo-connection"><summary>Tapo hubs and account</summary>
-      <p>Add both hubs if you are unsure where a door sensor is paired. Use each hub's IPv4 address or hostname. Enable Third-Party Compatibility in Tapo if authentication fails.</p>
+      <p>Add both hubs if you are unsure where a door sensor is paired. Use each hub's IPv4 address or hostname. Hubs that advertise TPAP can connect with Third-Party Compatibility off.</p>
       <div class="automation-grid"><label>Tapo account email<input name="username" maxlength="256" autocomplete="off"></label>
       <label>Tapo password<input name="password" type="password" maxlength="1024" autocomplete="new-password"></label>
       <label>Check interval (seconds)<input name="pollSeconds" type="number" min="5" max="60" step="1" value="5" required></label></div>

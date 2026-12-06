@@ -263,7 +263,7 @@ public sealed class TapoService : BackgroundService
                             var missing = _status.Sensors.Where(s => !snapshot.Sensors.Any(n => n.HubId == s.HubId && n.DeviceId == s.DeviceId))
                                 .Select(s => s with { State = ContactState.Unavailable });
                             _status = _status with { Connection = connected == stored.Settings.Hubs.Length ? "Connected" : connected > 0 ? "Partial" : "Unavailable",
-                                Message = connected > 0 ? "Reading sensors locally through Tapo hubs." : "Check hub addresses, credentials and Third-Party Compatibility in Tapo.",
+                                Message = connected > 0 ? "Reading sensors locally through Tapo hubs." : "Check the connection message for each hub.",
                                 LastChecked = DateTimeOffset.UtcNow, Hubs = snapshot.Hubs, Sensors = snapshot.Sensors.Concat(missing).ToArray() };
                         }
                     }
@@ -274,7 +274,7 @@ public sealed class TapoService : BackgroundService
             catch (Exception e)
             {
                 lock (_sync) if (ReferenceEquals(stored, _stored)) _status = _status with { Connection = "Unavailable",
-                    Message = e is InvalidDataException ? e.Message : "Tapo connection failed. Check hub addresses, credentials and Third-Party Compatibility.",
+                    Message = e is InvalidDataException ? e.Message : "Tapo connection failed. Check the hub addresses, network and Tapo account.",
                     LastChecked = DateTimeOffset.UtcNow, Hubs = [], Sensors = _status.Sensors.Select(s => s with { State = ContactState.Unavailable }).ToArray() };
                 try { await Task.Delay(TimeSpan.FromSeconds(stored.Settings.PollSeconds), scope.Token); } catch (OperationCanceledException) { }
             }

@@ -20,6 +20,7 @@ pyinstaller-hooks-contrib==2026.7
 python-kasa==0.10.2
 pywin32-ctypes==0.2.3
 setuptools==84.0.0
+tapo==0.13.0
 typing_extensions==4.16.0
 tzdata==2026.4
 yarl==1.25.1

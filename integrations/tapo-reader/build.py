@@ -14,7 +14,7 @@ output = root / "artifacts" / "tapo-reader"
 subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir",
                 "--name", "tapo-reader", "--distpath", str(output), "--workpath", str(output / "work"),
                 "--specpath", str(output), "--collect-all", "kasa", "--collect-all", "mashumaro",
-                "--copy-metadata", "python-kasa", str(here / "reader.py")], check=True)
+                "--copy-metadata", "python-kasa", "--collect-all", "tapo", str(here / "reader.py")], check=True)
 package = output / "tapo-reader"
 source = package / "source"
 source.mkdir(exist_ok=True)

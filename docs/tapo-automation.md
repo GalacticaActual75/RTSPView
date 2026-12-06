@@ -1,6 +1,6 @@
 # Tapo sensor automations (1.0.44)
 
-Configure direct Tapo access in **Automation → Tapo**. Controller reads T110 contact sensors through H100/H200 hubs on your network using the bundled python-kasa reader. No separate Python installation, Home Assistant connection, MQTT broker or Scrypted plugin is needed. Available in Stable 1.0.44 and the preceding 1.0.44 betas. Automated reader, Controller, HTTP and native-viewer tests pass; physical H100/H200/T110 validation is still pending. Firmware and Third-Party Compatibility settings may affect connectivity.
+Configure direct Tapo access in **Automation → Tapo**. Controller reads T110 contact sensors through H100/H200 hubs on your network using the bundled reader. Direct access was introduced in 1.0.44. With the TPAP-capable reader installed, hubs advertising TPAP can keep Third-Party Compatibility off. The reader selects the protocol per hub.
 
 ## Connect and discover
 
@@ -9,7 +9,7 @@ Configure direct Tapo access in **Automation → Tapo**. Controller reads T110 c
 3. Select **Test connection & discover sensors**. This reads the draft connection without saving or firing actions. Each T110 is labeled with its hub; hub failures are reported separately.
 4. Add sensor rules, enable **Tapo sensor automations**, and save. MQTT has a separate enable switch.
 
-If authentication fails, check the account, hub address and Tapo's Third-Party Compatibility setting. RTSPView does not pair or move sensors between hubs. Keep their existing pairing in Tapo.
+If authentication fails, check the per-hub message, the hub address and the Tapo account that owns it. Keep the sensor paired to its existing hub. To verify a physical T110, open and close the door, holding each position for at least one polling interval, and check the reported state under **Automation → Tapo**.
 
 ## Display an overlay only while a door is open
 

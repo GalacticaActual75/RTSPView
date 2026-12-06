@@ -32,7 +32,7 @@ public static class TapoEndpoints
             try { return Results.Ok(await tapo.DiscoverAsync(request, token)); }
             catch (InvalidDataException e) { return Results.BadRequest(new { error = e.Message }); }
             catch (Exception e) when (e is IOException or OperationCanceledException or System.ComponentModel.Win32Exception)
-            { return Results.BadRequest(new { error = "Could not read the hubs. Check the addresses, Tapo credentials and Third-Party Compatibility setting." }); }
+            { return Results.BadRequest(new { error = "Could not read the hubs. Check the hub addresses, network and Tapo account." }); }
         }).RequireAuthorization();
         app.MapPost("/api/tapo/rules/{id}/test", async (string id, TapoTestRequest request, TapoService tapo, CancellationToken token) =>
         {
