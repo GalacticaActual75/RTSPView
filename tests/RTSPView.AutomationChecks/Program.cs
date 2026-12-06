@@ -22,6 +22,24 @@ static async Task Until(Func<bool> condition, string reason)
 }
 
 var now = DateTimeOffset.UtcNow;
+var doorEngine = new PersonOverlayEngine();
+var doorRule = new AutomationRule { ContactSensor = true, Action = AutomationAction.FocusedLayout,
+    CameraSlot = 1, LayoutId = "garage", Sources = [new(1, "garage/contact")], ClearMinutes = 1 };
+var doorSettings = new AutomationSettings { Enabled = true, Rules = [doorRule] };
+string Contact(string state, int seconds, int age = 0, bool retained = false) =>
+    doorEngine.Accept(doorSettings, "garage/contact", JsonSerializer.SerializeToUtf8Bytes(new {
+        state, timestamp = now.AddSeconds(seconds - age).ToUnixTimeMilliseconds() }), retained, now.AddSeconds(seconds), now);
+Check(Contact("open", 0, 65, true) == "Contact state expired" && doorEngine.Leases.Count == 0, "Stale retained door opened layout");
+Check(Contact("open", 0, 15, true) == "Door open" && doorEngine.Leases.Count == 1, "Fresh retained open failed after reconnect");
+var doorEpisode = doorEngine.Leases.Values.Single().Id;
+Check(Contact("open", 1) == "Door open" && doorEngine.Leases.Values.Single().Id == doorEpisode, "Heartbeat restarted open episode");
+Check(Contact("closed", 2) == "Door closed" && doorEngine.Leases.Count == 0, "Close did not immediately restore wall");
+Check(Contact("open", 1) == "Duplicate or out-of-order event" && doorEngine.Leases.Count == 0, "Old open displaced closed");
+Contact("open", 3); Contact("unavailable", 4);
+Check(doorEngine.Leases.Count == 0, "Unavailable door held layout");
+Contact("open", 5); doorEngine.Expire(now.AddSeconds(66));
+Check(doorEngine.Leases.Count == 0, "Missing contact heartbeats held layout");
+Console.WriteLine("PASS MQTT contact states, retained freshness, ordering, heartbeat and immediate release.");
 // A new detection episode may replace a yielding fullscreen across action types.
 var takeoverEngine = new PersonOverlayEngine();
 var driveway = new AutomationRule { Action=AutomationAction.FullScreen, CameraSlot=1, Sources=[new(1,"drive")], AllowNewerDetection=true };

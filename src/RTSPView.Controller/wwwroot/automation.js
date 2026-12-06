@@ -104,8 +104,9 @@ const automationUi = (() => {
       <label>Rule name<input class="rule-name" maxlength="100" required></label>
 
       <label><input class="rule-enabled automation-toggle" type="checkbox" role="switch"> Enable automation <span class="toggle-state" aria-hidden="true"></span></label></div>
-      <h4>When a person is detected on</h4>
-      <label>Trigger streams<select class="rule-source-mode"><option value="selected">Selected streams</option><option value="any">Any detection-enabled stream</option></select></label>
+      <h4>When</h4>
+      <label>Trigger streams<select class="rule-source-mode"><option value="selected">Selected streams</option><option value="any">Any detection-enabled stream</option><option value="contact">Door contact opens</option></select></label>
+      <label class="contact-topic-label" hidden>MQTT contact-state topic<input class="contact-topic" maxlength="512" placeholder="rtspview/garage/door/state"></label>
       <p class="source-mode-help" hidden>Uses the stream/topic/zone mappings configured across your rules, including disabled rules. Add mappings with Selected streams first. RTSP feeds without detection mappings cannot trigger this rule.</p><div class="rule-sources"></div>
       <button type="button" class="secondary source-add">Add source camera</button>
       <h4>Then</h4><div class="automation-grid rule-action-grid">
@@ -126,7 +127,8 @@ const automationUi = (() => {
     card.querySelector('.rule-delay').value = rule.clearMinutes;
     card.dataset.priority = String(rule.priority ?? 50);
     card.querySelector('.rule-takeover').value=rule.allowNewerDetection?'newer':'hold';
-    card.querySelector('.rule-source-mode').value=rule.anyConfiguredSource?'any':'selected';
+    card.querySelector('.rule-source-mode').value=rule.contactSensor?'contact':rule.anyConfiguredSource?'any':'selected';
+    card.querySelector('.contact-topic').value=rule.contactSensor ? rule.sources[0]?.topic || '' : '';
     card.dataset.overlayTarget = rule.overlaySlot || ''; card.dataset.cameraTarget = rule.cameraSlot || 0;
     card.dataset.layoutTarget = rule.layoutId || '';card.dataset.secondCameraTarget=rule.secondCameraSlot||0;
     card.querySelector('.rule-action').value = rule.action || 0;
@@ -136,11 +138,15 @@ const automationUi = (() => {
     card.querySelector('.source-add').onclick = () => { if (card.querySelector('.rule-sources').children.length < 32) addSource(card.querySelector('.rule-sources')); mark(); card.dispatchEvent(new Event('change', {bubbles:true})); };
     const applySourceMode=()=>{
       const any=card.querySelector('.rule-source-mode').value==='any';
-      card.querySelector('.rule-sources').hidden=any;card.querySelector('.source-add').hidden=any;
+      const contact=card.querySelector('.rule-source-mode').value==='contact';
+      card.querySelector('.contact-topic-label').hidden=!contact;
+      card.querySelector('.contact-topic').required=contact;
+      card.querySelector('.rule-sources').hidden=any||contact;card.querySelector('.source-add').hidden=any||contact;
       card.querySelector('.source-mode-help').hidden=!any;
-      for(const input of card.querySelectorAll('.rule-sources input,.rule-sources select'))input.disabled=any;
+      for(const input of card.querySelectorAll('.rule-sources input,.rule-sources select'))input.disabled=any||contact;
+      card.querySelector('.rule-timing').firstChild.textContent=contact?'Release if contact updates stop for (minutes)':'No new person detections for (minutes)';
     };
-    card.querySelector('.rule-source-mode').onchange=()=>{applySourceMode();mark();};applySourceMode();
+    card.querySelector('.rule-source-mode').onchange=()=>{applySourceMode();renderActionTarget(card);mark();};applySourceMode();
     card.querySelector('.rule-remove').onclick = async () => { if(!await uiDialogs.ask('Delete rule “'+card.querySelector('.rule-name').value+'”? It will be removed when you save MQTT changes.',{accept:'Delete rule'}))return;card.remove(); mark(); };
     const updateSummary = () => {
       const action = card.querySelector('.rule-action'), target = card.querySelector('.rule-target');
@@ -148,10 +154,10 @@ const automationUi = (() => {
       const layout = card.querySelector('.rule-layout')?.selectedOptions[0]?.textContent;
       const second = card.querySelector('.rule-second-target');
       automationPresentation.summary(summary, card.querySelector('.rule-name').value, [
-        ['Trigger', 'Person · ' + (card.querySelector('.rule-source-mode').value === 'any' ? 'Any mapped stream' : cameras.join(', ') || 'Select source')],
+        ['Trigger', card.querySelector('.rule-source-mode').value === 'contact' ? 'Door opens · ' + card.querySelector('.contact-topic').value : 'Person · ' + (card.querySelector('.rule-source-mode').value === 'any' ? 'Any mapped stream' : cameras.join(', ') || 'Select source')],
         ['Action', action.selectedOptions[0].textContent + (layout ? ' · ' + layout : '')],
         ['Target', (target.selectedOptions[0]?.textContent || 'Select target') + (Number(second?.value) > 0 ? ' + ' + second.selectedOptions[0].textContent : '')],
-        ['Duration', card.querySelector('.rule-delay').value + ' min without detections'],
+        ['Duration', card.querySelector('.rule-source-mode').value === 'contact' ? 'While open' : card.querySelector('.rule-delay').value + ' min without detections'],
         ['Clear', 'Resume eligible rules / saved wall']
       ]);
 
@@ -161,7 +167,7 @@ const automationUi = (() => {
     card.querySelector('.rule-timing').after(advanced); advanced.append(takeover, help);
     card.addEventListener('input', updateSummary); card.addEventListener('change', updateSummary); updateSummary();
     const testControls = document.createElement('div'); testControls.className = 'control-buttons rule-test-controls';
-    const testSources=rule.anyConfiguredSource?[...new Map(savedRules.flatMap(r=>r.sources).map(s=>[s.cameraSlot,s])).values()]:rule.sources;
+    const testSources=rule.anyConfiguredSource?[...new Map(savedRules.filter(r=>!r.contactSensor).flatMap(r=>r.sources).map(s=>[s.cameraSlot,s])).values()]:rule.sources;
     const testSource = optionSelect(testSources.map(s => ({slot:s.cameraSlot, name:inventory.find(c => c.slot === s.cameraSlot)?.name || 'Camera'})), testSources[0]?.cameraSlot, 'Test source camera');
     testSource.className = 'rule-test-source'; testSource.required = false;
     testSource.hidden = testSources.length < 2;
@@ -173,7 +179,7 @@ const automationUi = (() => {
     testButton.onclick = async () => {
       if (dirty || !savedRules.some(r => r.id === rule.id)) { testMessage.textContent = 'Save & apply before testing this rule.'; return; }
       if (!form.elements.enabled.checked || !rule.enabled) { testMessage.textContent = 'Enable automation and this rule, then save changes before testing.'; return; }
-      testButton.disabled = true; testMessage.textContent = 'Simulating a person detection…';
+      testButton.disabled = true; testMessage.textContent = rule.contactSensor ? 'Simulating an open contact…' : 'Simulating a person detection…';
       try {
         const result = await api('/api/automation/rules/' + encodeURIComponent(rule.id) + '/test', {method:'POST', body:JSON.stringify({sourceSlot:Number(testSource.value)})});
         automationPresentation.status(testMessage, result.message, result.success ? 'healthy' : 'error');
@@ -195,7 +201,8 @@ const automationUi = (() => {
       (c.enabled && !overlays.some(o => o.slot === c.slot)) || (action === 1 && overlays.some(o => o.slot === c.slot)));
     const selected = action === 0 ? Number(card.dataset.overlayTarget) : Number(card.dataset.cameraTarget);
     const select = optionSelect(items, selected, action === 0 ? 'Overlay' : 'Camera to focus'); select.className = 'rule-target';
-    if (action !== 0) { select.add(new Option('Camera that detected the person', '0'), 1); select.value = String(selected); }
+    const contact = card.querySelector('.rule-source-mode').value === 'contact';
+    if (action !== 0 && !contact) { select.add(new Option('Camera that detected the person', '0'), 1); select.value = String(selected); }
     label.textContent = action === 0 ? 'Show overlay' : 'Camera to focus'; label.append(select);
     select.onchange = () => { card.dataset[action === 0 ? 'overlayTarget' : 'cameraTarget'] = select.value; };
     card.querySelector('.target-help').textContent = action === 0 ? 'Any selected source can show this overlay until all sources have been clear for the delay.' : action === 1 ? 'Fill the viewer with this camera, then restore the previous layout. Each triggering camera has its own clear timer when following detections.' : 'Automatic layout: this camera occupies a 2×2 tile at the upper left, with all other enabled, configured main streams in smaller tiles. Uses the active layout’s orientation and restores that layout after the clear delay. Tile sizes and positions cannot currently be customized. Save & apply, then use Test to preview it.';
@@ -207,6 +214,15 @@ const automationUi = (() => {
       const edit=document.createElement('button');edit.type='button';edit.className='secondary';edit.textContent='Edit automation layouts';edit.style.gridColumn='1 / -1';edit.style.justifySelf='start';edit.onclick=()=>wallDesigner.openAutomation();block.append(edit);card.querySelector('.target-help').before(block);
       card.querySelector('.target-help').textContent='Choose a saved one-focus or two-focus layout, or use the automatic arrangement. This rule supplies the camera for the focus tile; the layout editor only sets its position and size. For a two-focus layout, choose a Focus 2 camera to show both cameras on the same trigger, or let the next active detection fill it. Choose “Camera that detected the person” to focus multiple source cameras. The standard view returns when detections clear.';
     }
+    if (contact) card.querySelector('.target-help').textContent='An open contact activates the target. Closed, unavailable, or expired state releases it.';
+  }
+  function ruleSources(card) {
+    const mode = card.querySelector('.rule-source-mode').value;
+    if (mode === 'contact') return [{cameraSlot:Number(card.querySelector('.rule-target').value),
+      topic:card.querySelector('.contact-topic').value.trim(), requiredZone:''}];
+    return [...card.querySelectorAll('.automation-source')].map(row => ({
+      cameraSlot:Number(row.querySelector('.source-camera').value), topic:row.querySelector('.source-topic').value.trim(),
+      requiredZone:row.querySelector('.source-zone').value.trim()})).filter(s=>mode!=='any'||s.topic);
   }
   function draft() {
     const f = form.elements;
@@ -219,8 +235,8 @@ const automationUi = (() => {
         secondCameraSlot: Number(card.querySelector('.rule-second-target')?.value||0),
         overlaySlot: Number(card.querySelector('.rule-action').value) === 0 ? Number(card.querySelector('.rule-target').value) : 0,
         cameraSlot: Number(card.querySelector('.rule-action').value) !== 0 ? Number(card.querySelector('.rule-target').value) : 0,
-        priority: Number(card.dataset.priority), clearMinutes: Number(card.querySelector('.rule-delay').value), sources: [...card.querySelectorAll('.automation-source')].map(row => ({
-          cameraSlot: Number(row.querySelector('.source-camera').value), topic: row.querySelector('.source-topic').value.trim(), requiredZone: row.querySelector('.source-zone').value.trim()})).filter(s=>card.querySelector('.rule-source-mode').value!=='any'||s.topic)}))},
+        priority: Number(card.dataset.priority), clearMinutes: Number(card.querySelector('.rule-delay').value),
+        contactSensor:card.querySelector('.rule-source-mode').value==='contact', sources:ruleSources(card)}))},
       password: f.password.value || null, clearPassword: f.clearPassword.checked, revision};
   }
   function render(data) {
@@ -288,7 +304,7 @@ const automationUi = (() => {
     const input = row.querySelector('.source-topic'), chooser = row.querySelector('.source-discovered');
     const slot = Number(row.querySelector('.source-camera').value), camera = inventory.find(c => c.slot === slot);
     if (suggest && !input.value && camera) {
-      const known = [...new Set(savedRules.flatMap(r => r.sources).filter(s => s.cameraSlot === slot).map(s => s.topic))];
+      const known = [...new Set(savedRules.filter(r=>!r.contactSensor).flatMap(r => r.sources).filter(s => s.cameraSlot === slot).map(s => s.topic))];
       const matches = discovered.filter(t => t.cameraName?.toLowerCase() === camera.name.toLowerCase());
       if (known.length === 1 || camera.scryptedTopic || matches.length === 1) { input.value = known.length === 1 ? known[0] : camera.scryptedTopic || matches[0].topic; mark(); form.dataset.dirty = 'true'; }
     }

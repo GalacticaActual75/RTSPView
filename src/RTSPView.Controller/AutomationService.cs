@@ -294,7 +294,7 @@ public sealed class AutomationService : BackgroundService
                         await client.ConnectAsync(Options(settings, _stored.ProtectedPassword.Length == 0 ? "" : _protector.Unprotect(_stored.ProtectedPassword)), timeout.Token);
                         await Subscribe(client, settings, timeout.Token);
                         failures = 0;
-                        _status = _status with { Connection = "Connected", LastResult = "Subscribed; waiting for person detections" };
+                        _status = _status with { Connection = "Connected", LastResult = "Subscribed; waiting for MQTT messages" };
                     }
                     if (revision != _revision) continue;
                     if (client?.IsConnected != true) _status = _status with { Connection = "Reconnecting" };
@@ -306,7 +306,11 @@ public sealed class AutomationService : BackgroundService
                         foreach (var rule in settings.Rules.Where(r => r.Enabled && r.Sources.Any(s => s.Topic == message.Topic)))
                         {
                             var decision = engine.LastDecisions.GetValueOrDefault(rule.Id, result);
-                            Activity.Add(rule.Id, rule.Name, decision == "Person detected" ? "Trigger" : "Event", decision);
+                            var kind = decision is "Person detected" or "Door open" ? "Trigger" : "Event";
+                            if (rule.ContactSensor && decision is "Door closed" or "Door unavailable")
+                                Activity.ResetTransition(rule.Id, "Trigger");
+                            if (rule.ContactSensor && decision == "Door open") Activity.ResetTransition(rule.Id, "Event");
+                            Activity.Add(rule.Id, rule.Name, kind, decision, transitionsOnly: rule.ContactSensor);
                         }
                         _status = _status with { LastMessage = message.Received, LastResult = result,
                             LastPerson = result == "Person detected" ? message.Received : _status.LastPerson };

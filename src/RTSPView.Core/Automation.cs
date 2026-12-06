@@ -20,6 +20,7 @@ public sealed record AutomationRule
     public int SecondCameraSlot { get; init; }
     public bool AllowNewerDetection { get; init; }
     public bool AnyConfiguredSource { get; init; }
+    public bool ContactSensor { get; init; }
     public double ClearMinutes { get; init; } = 2;
     public int Priority { get; init; } = 50;
 }
@@ -39,7 +40,7 @@ public sealed record AutomationSettings
     {
         Rules = Rules.Select(rule => rule.AnyConfiguredSource ? rule with
         {
-            Sources = Rules.SelectMany(r => r.Sources ?? []).Distinct().ToArray()
+            Sources = Rules.Where(r => !r.ContactSensor).SelectMany(r => r.Sources ?? []).Distinct().ToArray()
         } : rule).ToArray()
     };
 
@@ -52,7 +53,11 @@ public sealed record AutomationSettings
         if (Username is null || Username.Length > 256 || (Authenticate && string.IsNullOrWhiteSpace(Username))) throw new InvalidDataException("Enter a broker username.");
         if (Rules is null || Rules.Length > 32 || Rules.Any(r => r is null) || Rules.Select(r => r.Id).Distinct().Count() != Rules.Length) throw new InvalidDataException("Use at most 32 rules with unique IDs.");
         if (Rules.Any(r => r.Sources is null || r.Sources.Any(s => s is null))) throw new InvalidDataException("Invalid source mappings.");
-        if (Rules.Any(r => r.AnyConfiguredSource) && Rules.SelectMany(r => r.Sources).Distinct().GroupBy(s => s.CameraSlot).Any(g => g.Count() > 1))
+        var detectionSources = Rules.Where(r => !r.ContactSensor).SelectMany(r => r.Sources).ToArray();
+        if (Rules.Any(r => r.ContactSensor && (r.AnyConfiguredSource || r.Sources.Length != 1 ||
+            r.Sources[0].RequiredZone != "" || detectionSources.Any(s => s.Topic == r.Sources[0].Topic))))
+            throw new InvalidDataException("Use one dedicated contact-state topic per door rule.");
+        if (Rules.Any(r => r.AnyConfiguredSource) && detectionSources.Distinct().GroupBy(s => s.CameraSlot).Any(g => g.Count() > 1))
             throw new InvalidDataException("Any-stream rules require a consistent topic and zone mapping for each stream across rules.");
         foreach (var rule in ResolveSources().Rules)
         {
@@ -171,8 +176,9 @@ public sealed class PersonOverlayEngine
     {
         LastDecisions.Clear();
         Expire(now);
-        if (!settings.Enabled || retained) return "Retained or disabled";
+        if (!settings.Enabled) return "Retained or disabled";
         var rules = settings.ResolveSources().Rules.Where(r => r.Enabled && r.Sources.Any(s => s.Topic == topic)).ToArray();
+        if (retained && !rules.Any(r => r.ContactSensor)) return "Retained or disabled";
         if (rules.Length == 0) return "Unmapped topic";
         if (payload.Length > 65536) return "Message too large";
         try
@@ -181,6 +187,28 @@ public sealed class PersonOverlayEngine
             var root = json.RootElement;
             if (!root.TryGetProperty("timestamp", out var timestamp) || !timestamp.TryGetInt64(out var stamp)) return "Missing timestamp";
             var sourceTime = DateTimeOffset.FromUnixTimeMilliseconds(stamp);
+            if (rules[0].ContactSensor)
+            {
+                if (!root.TryGetProperty("state", out var value) || value.ValueKind != JsonValueKind.String ||
+                    value.GetString() is not ("open" or "closed" or "unavailable")) return "Invalid contact state";
+                if (sourceTime > now.AddSeconds(2) || (!retained && sourceTime < now.AddSeconds(-10))) return "Stale event or clock skew";
+                if (_watermarks.TryGetValue(topic, out var prior) && stamp <= prior) return "Duplicate or out-of-order event";
+                _watermarks[topic] = stamp;
+                var decision = "Door " + value.GetString();
+                foreach (var rule in rules)
+                {
+                    if (value.GetString() == "open" && sourceTime.AddMinutes(rule.ClearMinutes) > now)
+                        Trigger(rule, rule.Sources[0].CameraSlot, now, sourceTime);
+                    else
+                    {
+                        foreach (var key in _leases.Where(p => p.Value.RuleId == rule.Id).Select(p => p.Key).ToArray())
+                            _leases.Remove(key);
+                    }
+                    LastDecisions[rule.Id] = value.GetString() == "open" && sourceTime.AddMinutes(rule.ClearMinutes) <= now
+                        ? "Contact state expired" : decision;
+                }
+                return LastDecisions[rules[0].Id];
+            }
             if (sourceTime < now.AddSeconds(-10) || sourceTime > now.AddSeconds(2) || sourceTime < connectedAt.AddSeconds(-2)) return "Stale event or clock skew";
             if (_watermarks.TryGetValue(topic, out var seen) && stamp <= seen) return "Duplicate or out-of-order event";
             _watermarks[topic] = stamp;
