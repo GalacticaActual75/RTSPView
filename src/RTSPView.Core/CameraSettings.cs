@@ -36,6 +36,10 @@ public sealed record CameraSettings
     {
         var options = new List<string> { $":network-caching={EffectiveNetworkCacheMilliseconds}" };
         if (!UsesStreamGridCompositePolicy()) options.Add(":clock-jitter=0");
+        // A grid keyframe can exceed live555's initial 250,000-byte buffer.
+        // Allocate space up front so the first large picture isn't truncated.
+        else if (RtspUrl.StartsWith("rtsp://", StringComparison.OrdinalIgnoreCase))
+            options.Add(":rtsp-frame-buffer-size=1048576");
         if (!DecodeAudio) options.Add(":no-audio");
         if (RtspUrl.StartsWith("rtsp://", StringComparison.OrdinalIgnoreCase) && EffectiveTransport != RtspTransport.Auto)
             options.Add(EffectiveTransport == RtspTransport.Tcp ? ":rtsp-tcp" : ":rtsp-udp");

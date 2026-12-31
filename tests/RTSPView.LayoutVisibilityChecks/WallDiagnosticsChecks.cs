@@ -109,5 +109,73 @@ internal static class WallDiagnosticsChecks
         if (panel.SelectedSlot != 1) throw new Exception("Removed overlay left a stale selected camera");
         main.Dispose(); overlay.Dispose();
         Console.WriteLine("PASS shared diagnostics: simultaneous errors, feed identity, unclipped text, warning badge, fullscreen auto-show/recovery, windowed toggle, reclaimed space and removal");
+        CheckStreamGridBuffering();
+    }
+
+    private static void CheckStreamGridBuffering()
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        using var tile = new CameraTile { SharedDiagnostics = true };
+        var panel = new WallDiagnosticsPanel();
+        panel.SetFullScreen(true);
+        typeof(CameraTile).GetField("_settings", flags)!.SetValue(tile, new CameraSettings
+        {
+            RtspUrl = "rtsp://example.test/grid1", CompositeStream = true,
+            StartupTimeoutSeconds = 20, WatchdogTimeoutSeconds = 12
+        });
+
+        // Leave the player absent to model IsPlaying=false during a refill.
+        // Move the sample times instead of sleeping through each timeout.
+        void BufferingTick(int frameAge, int attemptAge = 60)
+        {
+            var now = DateTimeOffset.UtcNow;
+            var attempt = now.AddSeconds(-attemptAge);
+            var historicalFrame = frameAge > attemptAge;
+            var originalAttempt = historicalFrame ? now.AddMinutes(-2) : attempt;
+            var activity = new StreamActivity();
+            activity.BeginAttempt(originalAttempt);
+            activity.Observe(900, now.AddSeconds(-frameAge));
+            if (historicalFrame) activity.BeginAttempt(attempt);
+            typeof(CameraTile).GetField("_activity", flags)!.SetValue(tile, activity);
+            typeof(CameraTile).GetField("_attemptStartedAt", flags)!.SetValue(tile, attempt);
+            typeof(CameraTile).GetField("_status", flags)!.SetValue(tile, new CameraRuntimeStatus
+            {
+                State = CameraConnectionState.Buffering, LastFrameAt = activity.LastFrameAt,
+                ConnectedAt = originalAttempt.AddSeconds(1)
+            });
+            tile.Tick();
+            panel.Refresh([tile]);
+        }
+
+        BufferingTick(frameAge: 1);
+        if (tile.Status.ReconnectCount != 0 || tile.Status.NextReconnectAt is not null ||
+            tile.DiagnosticWarning is not null || panel.WarningCount != 0 || panel.Visibility != Visibility.Collapsed)
+            throw new Exception("Brief buffering on a long-running grid triggered a reconnect or flashed diagnostics");
+
+        BufferingTick(frameAge: 6);
+        if (tile.Status.ReconnectCount != 0 || tile.Status.NextReconnectAt is not null ||
+            tile.GetTelemetry().FrameWarning is null || panel.WarningCount != 1 || panel.Visibility != Visibility.Visible)
+            throw new Exception("Stale grid frames should warn before the stall watchdog reconnects");
+
+        BufferingTick(frameAge: 13);
+        if (tile.Status.ReconnectCount != 1 || tile.Status.NextReconnectAt is null ||
+            tile.Status.LastError?.Contains("watchdog", StringComparison.OrdinalIgnoreCase) != true || panel.Visibility != Visibility.Visible)
+            throw new Exception("A stalled grid must reconnect via the frame watchdog even when playback is buffering");
+
+        BufferingTick(frameAge: 45, attemptAge: 13);
+        if (tile.Status.ReconnectCount != 0 || tile.Status.NextReconnectAt is not null)
+            throw new Exception("Frames from the previous connection shortened the new startup window");
+        BufferingTick(frameAge: 45, attemptAge: 21);
+        if (tile.Status.ReconnectCount != 1 || tile.Status.NextReconnectAt is null ||
+            tile.Status.LastError?.Contains("startup", StringComparison.OrdinalIgnoreCase) != true)
+            throw new Exception("Previous frames prevented startup timeout on a new attempt without decoded video");
+
+        BufferingTick(frameAge: 1);
+        const string error = "LibVLC reported a decoder or stream error";
+        typeof(CameraTile).GetMethod("ScheduleRecovery", flags)!.Invoke(tile, [error]);
+        panel.Refresh([tile]);
+        if (tile.DiagnosticWarning?.Contains(error) != true || panel.WarningCount != 1 || panel.Visibility != Visibility.Visible)
+            throw new Exception("Recent grid frames hid a real player error");
+        Console.WriteLine("PASS StreamGrid buffering, stale alerts, stall recovery, startup timeout and immediate error diagnostics");
     }
 }
