@@ -166,8 +166,19 @@ internal static class StreamTelemetryChecks
                         throw new Exception("Overlay ignored the user's statistics preference");
                     tile.ApplyOverlayPreferences(false, false);
                     var liveStatus = (CameraRuntimeStatus)statusField.GetValue(tile)!;
-                    statusField.SetValue(tile, liveStatus with { State = CameraConnectionState.Buffering });
+                    // Simulate a delayed UI tick during a refill. The decoder
+                    // has advanced since the last sample, past both deadlines.
+                    var past = DateTimeOffset.UtcNow.AddMinutes(-1);
+                    var activity = (StreamActivity)typeof(CameraTile).GetField("_activity", flags)!.GetValue(tile)!;
+                    typeof(CameraTile).GetField("_attemptStartedAt", flags)!.SetValue(tile, past);
+                    activity.BeginAttempt(past);
+                    activity.Observe(1, past.AddSeconds(1));
+                    statusField.SetValue(tile, liveStatus with { State = CameraConnectionState.Buffering, LastFrameAt = activity.LastFrameAt });
                     tile.Tick();
+                    if (tile.Status.LastFrameAt <= past.AddSeconds(1) || tile.DiagnosticWarning is not null ||
+                        tile.Status.NextReconnectAt is not null || tile.Status.ReconnectCount != liveStatus.ReconnectCount)
+                        throw new Exception("A fresh decoded frame lost to a stale timeout during a refill");
+                    Console.WriteLine("PASS fresh decoded video prevents false timeouts during buffering");
                     if (((UIElement)tile.FindName("OverlayPanel")).Visibility != Visibility.Visible)
                         throw new Exception("Overlay hid a connection problem");
                     statusField.SetValue(tile, liveStatus);

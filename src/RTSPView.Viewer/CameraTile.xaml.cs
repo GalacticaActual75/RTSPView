@@ -91,6 +91,9 @@ public partial class CameraTile : System.Windows.Controls.UserControl, IDisposab
             if (!DiagnosticsAvailable) return null;
             if (_sharedSource is not null) return _sharedSource.DiagnosticWarning;
             var frame = FrameWarning(DateTimeOffset.UtcNow);
+            // LibVLC can refill its cache while still decoding. After startup
+            // only a real gap in frames warrants opening the wall for a refill.
+            if (_status.State == CameraConnectionState.Buffering && _activity.HasFramesThisAttempt) return frame;
             if (_status.State is CameraConnectionState.Live or CameraConnectionState.Disabled or CameraConnectionState.NotConfigured) return frame;
             return StateLabel(_status.State) +
                 (string.IsNullOrWhiteSpace(_status.LastError) ? "" : " — " + RollingFileLogger.RedactCredentials(_status.LastError)) +
@@ -519,10 +522,10 @@ public partial class CameraTile : System.Windows.Controls.UserControl, IDisposab
                 ApplyVideoSizing(_player);
         }
         var now = DateTimeOffset.UtcNow;
-        UpdateOverlayPresentation(now);
 
         if (_status.NextReconnectAt is not null)
         {
+            UpdateOverlayPresentation(now);
             var remaining = _status.NextReconnectAt.Value - now;
             if (remaining <= TimeSpan.Zero)
             {
@@ -534,28 +537,23 @@ public partial class CameraTile : System.Windows.Controls.UserControl, IDisposab
             return;
         }
 
-        if (!_resolving && _status.State is CameraConnectionState.Connecting or CameraConnectionState.Buffering &&
-            now - _attemptStartedAt > TimeSpan.FromSeconds(Math.Clamp(_settings.StartupTimeoutSeconds, 8, 120)))
+        if (_status.State is CameraConnectionState.Connecting or CameraConnectionState.Reconnecting
+            or CameraConnectionState.Buffering or CameraConnectionState.Live)
         {
-            ScheduleRecovery("Stream startup timed out");
-            return;
-        }
-
-        if (_player?.IsPlaying == true)
-        {
+            // A refill can temporarily clear IsPlaying. Sample first so a
+            // recovered frame wins even on the tick that reaches the timeout.
             ObserveFrameProgress(now);
-            if (now - (_status.LastFrameAt > _attemptStartedAt ? _status.LastFrameAt.Value : _attemptStartedAt) > TimeSpan.FromSeconds(Math.Clamp(_settings.WatchdogTimeoutSeconds, 8, 120)))
+            if (!_activity.HasFramesThisAttempt)
             {
-                ScheduleRecovery("No decoded-frame progress; watchdog detected a stalled stream");
-                return;
+                if (now - _attemptStartedAt > TimeSpan.FromSeconds(Math.Clamp(_settings.StartupTimeoutSeconds, 8, 120)))
+                    ScheduleRecovery("Stream startup timed out");
             }
-
-            if (_healthySince is not null && now - _healthySince > TimeSpan.FromSeconds(60) && _status.ConsecutiveFailures > 0)
+            else if (now - _activity.LastFrameAt > TimeSpan.FromSeconds(Math.Clamp(_settings.WatchdogTimeoutSeconds, 8, 120)))
+                ScheduleRecovery("No decoded-frame progress; watchdog detected a stalled stream");
+            else if (_healthySince is not null && now - _healthySince > TimeSpan.FromSeconds(60) && _status.ConsecutiveFailures > 0)
                 _status = _status with { ConsecutiveFailures = 0 };
-
-            UpdateOverlayPresentation(now);
         }
-        else UpdateOverlayPresentation(now);
+        UpdateOverlayPresentation(now);
     }
 
     private void UpdateOverlayPresentation(DateTimeOffset now)
@@ -641,16 +639,30 @@ public partial class CameraTile : System.Windows.Controls.UserControl, IDisposab
         _lastSizingSourceHeight = 0;
         _nativeVideoLayoutConfirmed = false;
         ApplyVideoSizing(player);
-        player.Opening += (_, _) => { if (!_disposed && ReferenceEquals(_player, player)) SetState(CameraConnectionState.Connecting); };
+        // Keep native callbacks and the watchdog on the same dispatcher. A
+        // queued cache update must not undo an error or cancel a pending retry.
+        void OnPlaybackEvent(Action update)
+        {
+            var generation = _playGeneration;
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (_disposed || _resolving || _media is null || !ReferenceEquals(_player, player)
+                    || generation != _playGeneration || _status.NextReconnectAt is not null) return;
+                update();
+            });
+        }
+        player.Opening += (_, _) => OnPlaybackEvent(() => SetState(CameraConnectionState.Connecting));
         player.Buffering += (_, e) =>
         {
-            if (_disposed || !ReferenceEquals(_player, player)) return;
-            if (e.Cache >= 99.5f && player.IsPlaying) SetState(CameraConnectionState.Live);
-            else SetState(CameraConnectionState.Buffering, $"Buffering {e.Cache:0}%");
+            var cache = e.Cache;
+            OnPlaybackEvent(() =>
+            {
+                if (cache >= 99.5f && player.IsPlaying) SetState(CameraConnectionState.Live);
+                else SetState(CameraConnectionState.Buffering, $"Buffering {cache:0}%");
+            });
         };
-        player.Playing += (_, _) =>
+        player.Playing += (_, _) => OnPlaybackEvent(() =>
         {
-            if (_disposed || !ReferenceEquals(_player, player)) return;
             var now = DateTimeOffset.UtcNow;
             _healthySince = now;
             _status = _status with { State = CameraConnectionState.Live, ConnectedAt = now, NextReconnectAt = null };
@@ -660,9 +672,9 @@ public partial class CameraTile : System.Windows.Controls.UserControl, IDisposab
             Dispatcher.BeginInvoke(() => ApplyVideoSizing(player));
             var effectiveOptions = string.Join(' ', _settings.ToMediaOptions().Where(option => option.StartsWith(":rtsp-", StringComparison.Ordinal) || option.StartsWith(":network-caching=", StringComparison.Ordinal)));
             _logger?.Write("INFO", $"Camera {_settings.Slot} connected: {RtspUrlSanitizer.Redact(_settings.RtspUrl)}; transport={_settings.EffectiveTransport}; cache={_settings.EffectiveNetworkCacheMilliseconds} ms; lowLatency={_settings.EffectiveLowLatency}; videoOutput={(_useCompositedOutput ? "WPF frames / software decode" : "default")}; mediaOptions=[{effectiveOptions}]");
-        };
-        player.EndReached += (_, _) => { if (!_disposed && !_resolving && ReferenceEquals(_player, player)) ScheduleRecovery("Stream ended"); };
-        player.EncounteredError += (_, _) => { if (!_disposed && !_resolving && ReferenceEquals(_player, player)) ScheduleRecovery("LibVLC reported a decoder or stream error"); };
+        });
+        player.EndReached += (_, _) => OnPlaybackEvent(() => ScheduleRecovery("Stream ended"));
+        player.EncounteredError += (_, _) => OnPlaybackEvent(() => ScheduleRecovery("LibVLC reported a decoder or stream error"));
     }
 
     private string? _wallSizing;

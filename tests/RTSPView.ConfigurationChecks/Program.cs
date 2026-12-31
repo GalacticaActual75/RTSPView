@@ -488,6 +488,9 @@ try
     Check(grid.EffectiveNetworkCacheMilliseconds == 3000, "StreamGrid forces 3000 ms cache");
     Check(!grid.EffectiveLowLatency, "StreamGrid disables low latency");
     Check(gridOptions.Contains(":rtsp-tcp") && gridOptions.Contains(":network-caching=3000"), "StreamGrid per-media options");
+    Check(gridOptions.Contains(":rtsp-frame-buffer-size=1048576"), "large composite RTSP keyframes");
+    Check(!(grid with { CompositeStream = false }).ToMediaOptions().Any(option => option.StartsWith(":rtsp-frame-buffer-size=")), "ordinary camera frame buffer unchanged");
+    Check(!(grid with { RtspUrl = "https://example.test/grid1/index.m3u8" }).ToMediaOptions().Any(option => option.StartsWith(":rtsp-frame-buffer-size=")), "HLS skips RTSP frame buffer");
     Check(!gridOptions.Contains(":rtsp-udp") && !gridOptions.Contains(":clock-jitter=0") && !gridOptions.Contains(":drop-late-frames"), "StreamGrid excludes conflicting options");
 
     var future = Path.Combine(root, "future.json");
